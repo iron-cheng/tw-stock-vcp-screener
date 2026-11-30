@@ -165,10 +165,10 @@ class Settings:
 
     # 排程設定 (Scheduler Settings)
     SCAN_HOUR: int = field(
-        default_factory=lambda: int(os.getenv("SCAN_HOUR", "17"))
+        default_factory=lambda: int(os.getenv("SCAN_HOUR", "13"))
     )
     SCAN_MINUTE: int = field(
-        default_factory=lambda: int(os.getenv("SCAN_MINUTE", "0"))
+        default_factory=lambda: int(os.getenv("SCAN_MINUTE", "45"))
     )
     TIMEZONE: str = field(
         default_factory=lambda: os.getenv("TIMEZONE", "Asia/Taipei")

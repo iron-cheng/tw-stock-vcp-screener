@@ -20,8 +20,8 @@ def test_settings_default_values():
     assert settings.EXCLUDE_KY is True
     assert settings.EXCLUDE_TDR is True
     assert isinstance(settings.TREND_TEMPLATE_MIN_PASS, int)
-    assert settings.SCAN_HOUR == 17
-    assert settings.SCAN_MINUTE == 0
+    assert settings.SCAN_HOUR == 13
+    assert settings.SCAN_MINUTE == 45
     assert settings.TIMEZONE == "Asia/Taipei"
     assert isinstance(settings.DB_PATH, Path)
     assert settings.LOG_LEVEL == "INFO"

@@ -1,7 +1,7 @@
 """台股 VCP Stage 2 選股系統 — 統一服務入口 (Unified Service Entry Point).
 
 同時啟動：
-1. APScheduler 定時排程 (每日 17:00 自動掃描)
+1. APScheduler 定時排程 (每日 13:45 自動掃描)
 2. Telegram Bot 長輪詢指令監聽 (接收 /scan, /analyze 等指令)
 
 用法：
