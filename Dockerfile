@@ -13,7 +13,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # 安裝系統依賴：
-# 1. tzdata: 精確時區設定 (Asia/Taipei)，確保每日 17:00 排程無時差
+# 1. tzdata: 精確時區設定 (Asia/Taipei)，確保每日 13:45 排程無時差
 # 2. fonts-noto-cjk: Google 思源黑體，解決 Matplotlib 產出圖表時繁體中文豆腐字 (□□□) 問題
 # 3. ca-certificates: 確保 TWSE / TPEx / Yahoo Finance 之 SSL 憑證信任
 # 4. curl: 網路診斷與容器狀態檢查

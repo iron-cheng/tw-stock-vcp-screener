@@ -314,3 +314,33 @@ def test_data_fetcher_fetch_all_with_caching(mock_yf_download):
         assert len(df_2454_db) == 1
         assert df_2454_db.iloc[0]["close"] == 1240.0
         assert df_2454_db.iloc[0]["volume"] == 8000  # 8000000 / 1000 = 8000 張
+
+
+def test_data_fetcher_intraday_cache_invalidation():
+    """測試盤中 (<13:35) 寫入的當日快取，在盤後 (>=13:35) 會自動失效以重抓收盤價."""
+    with DBManager(":memory:") as db:
+        fetcher = DataFetcher(db)
+        today_str = "2026-12-28"
+        df = pd.DataFrame(
+            {
+                "date": [today_str],
+                "open": [100.0],
+                "high": [101.0],
+                "low": [99.0],
+                "close": [100.5],
+                "adj_close": [100.5],
+                "volume": [1000],
+            }
+        )
+        db.upsert_price_history("2330", df)
+        fetcher.record_fetch_meta("2330", df, now=datetime(2026, 12, 28, 10, 30, 0))
+
+        # 盤中 12:00 查詢：快取仍有效
+        assert fetcher.is_today_cache_valid("2330", now=datetime(2026, 12, 28, 12, 0, 0)) is True
+
+        # 盤後 13:45 查詢：盤中快取失效，必須重抓完整收盤資料
+        assert fetcher.is_today_cache_valid("2330", now=datetime(2026, 12, 28, 13, 45, 0)) is False
+
+        # 盤後 13:45 重抓並更新 metadata 後，15:00 查詢應維持有效快取
+        fetcher.record_fetch_meta("2330", df, now=datetime(2026, 12, 28, 13, 45, 10))
+        assert fetcher.is_today_cache_valid("2330", now=datetime(2026, 12, 28, 15, 0, 0)) is True

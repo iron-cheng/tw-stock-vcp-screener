@@ -131,6 +131,14 @@ class DBManager:
         );
         """
 
+        create_price_fetch_meta_sql = """
+        CREATE TABLE IF NOT EXISTS price_fetch_meta (
+            stock_id TEXT PRIMARY KEY,
+            latest_trade_date TEXT NOT NULL,
+            fetched_at TEXT NOT NULL
+        );
+        """
+
         create_indices_sql = [
             "CREATE INDEX IF NOT EXISTS idx_price_history_stock_date ON price_history(stock_id, date DESC);",
             "CREATE INDEX IF NOT EXISTS idx_scan_results_date ON scan_results(scan_date);",
@@ -145,6 +153,7 @@ class DBManager:
             self.conn.execute(create_scan_results_sql)
             self.conn.execute(create_disposition_stocks_sql)
             self.conn.execute(create_attention_stocks_sql)
+            self.conn.execute(create_price_fetch_meta_sql)
             for idx_sql in create_indices_sql:
                 self.conn.execute(idx_sql)
 
@@ -445,6 +454,35 @@ class DBManager:
             return str(row["latest_date"])
         return None
 
+    def upsert_price_fetch_meta(
+        self, stock_id: str, latest_trade_date: str, fetched_at: str
+    ) -> None:
+        """記錄個股價格最新下載時間，用於區分盤中與盤後快取."""
+        if not self.conn:
+            raise RuntimeError("資料庫連線已關閉")
+
+        sql = """
+        INSERT OR REPLACE INTO price_fetch_meta (stock_id, latest_trade_date, fetched_at)
+        VALUES (?, ?, ?);
+        """
+        with self.conn:
+            self.conn.execute(sql, (str(stock_id), str(latest_trade_date), str(fetched_at)))
+
+    def get_price_fetch_meta(self, stock_id: str) -> Optional[dict[str, str]]:
+        """取得個股價格下載時間中繼資料."""
+        if not self.conn:
+            raise RuntimeError("資料庫連線已關閉")
+
+        sql = "SELECT latest_trade_date, fetched_at FROM price_fetch_meta WHERE stock_id = ?;"
+        cursor = self.conn.execute(sql, (str(stock_id),))
+        row = cursor.fetchone()
+        if row:
+            return {
+                "latest_trade_date": str(row["latest_trade_date"]),
+                "fetched_at": str(row["fetched_at"]),
+            }
+        return None
+
     def clear_today_cache(self, date_str: Optional[str] = None) -> int:
         """清除指定日期 (預設今日) 之價格快取，使下次掃描時強制重新自網路下載最新資料.
 
@@ -460,6 +498,7 @@ class DBManager:
         target_date = date_str or datetime.now().strftime("%Y-%m-%d")
         with self.conn:
             cursor = self.conn.execute("DELETE FROM price_history WHERE date = ?;", (target_date,))
+            self.conn.execute("DELETE FROM price_fetch_meta WHERE latest_trade_date = ?;", (target_date,))
             count = cursor.rowcount
             logger.info("已清除 %s 的歷史價格快取共 %d 筆", target_date, count)
             return count
@@ -480,6 +519,7 @@ class DBManager:
         with self.conn:
             if clear_prices:
                 self.conn.execute("DELETE FROM price_history;")
+                self.conn.execute("DELETE FROM price_fetch_meta;")
                 logger.info("已清空 price_history 資料表")
             if clear_stocks:
                 self.conn.execute("DELETE FROM stock_list;")

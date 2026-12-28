@@ -48,12 +48,18 @@ def setup_logging():
 def run_scan():
     """執行一次全市場掃描任務 (定時排程呼叫，推播至頻道)."""
     settings = get_settings()
+    logging.info(
+        "⏰ 觸發定時全市場 VCP 掃描 (%02d:%02d %s)...",
+        settings.SCAN_HOUR,
+        settings.SCAN_MINUTE,
+        settings.TIMEZONE,
+    )
     try:
         with DBManager(settings.DB_PATH) as db:
             fetcher = DataFetcher(db)
             target_chat = settings.TELEGRAM_CHANNEL_CHAT_ID or settings.TELEGRAM_CHAT_ID
             notifier = TelegramNotifier(settings.TELEGRAM_BOT_TOKEN, target_chat)
-            screener = VCPScreener(db, fetcher, notifier)
+            screener = VCPScreener(db, fetcher, notifier, settings)
             results = screener.run()
 
             scan_date = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -114,6 +120,8 @@ def main():
         ),
         id="vcp_scan",
         name="VCP Stage 2 Daily Scan",
+        misfire_grace_time=300,
+        coalesce=True,
     )
     scheduler.start()
     logging.info("APScheduler 定時排程已啟動")

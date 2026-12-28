@@ -7,9 +7,10 @@
 
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
@@ -45,6 +46,65 @@ class DataFetcher:
         """
         self.db_manager = db_manager
         self.settings = get_settings()
+
+    def _taipei_now(self) -> datetime:
+        """取得目前台北時間 (無 tzinfo)."""
+        return datetime.now(ZoneInfo(self.settings.TIMEZONE)).replace(tzinfo=None)
+
+    def record_fetch_meta(
+        self, stock_id: str, df: pd.DataFrame, now: Optional[datetime] = None
+    ) -> None:
+        """記錄已寫入資料庫的最新交易日與下載時間，避免盤中快取鎖死盤後更新."""
+        if df is None or df.empty:
+            return
+        try:
+            if "date" in df.columns:
+                latest_trade_date = str(df["date"].max())[:10]
+            elif isinstance(df.index, pd.DatetimeIndex):
+                latest_trade_date = df.index.max().strftime("%Y-%m-%d")
+            else:
+                latest_trade_date = str(df.index.max())[:10]
+            cur_now = (now.replace(tzinfo=None) if now and now.tzinfo else now) or self._taipei_now()
+            self.db_manager.upsert_price_fetch_meta(
+                stock_id=str(stock_id),
+                latest_trade_date=latest_trade_date,
+                fetched_at=cur_now.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+        except Exception as e:
+            logger.debug("記錄 %s 價格下載時間失敗: %s", stock_id, e)
+
+    def is_intraday_cache_stale(
+        self, stock_id: str, now: Optional[datetime] = None
+    ) -> bool:
+        """判斷今日快取是否為盤中 (<13:35) 抓取且目前已達盤後 (>=13:35)."""
+        cur_now = (now.replace(tzinfo=None) if now and now.tzinfo else now) or self._taipei_now()
+        today_str = cur_now.strftime("%Y-%m-%d")
+        meta = self.db_manager.get_price_fetch_meta(stock_id)
+        if not meta or meta.get("latest_trade_date") != today_str:
+            return False
+
+        try:
+            fetched_dt = datetime.strptime(meta["fetched_at"], "%Y-%m-%d %H:%M:%S")
+        except (ValueError, KeyError):
+            return False
+
+        market_close_cutoff = dt_time(13, 35)
+        return (
+            fetched_dt.strftime("%Y-%m-%d") == today_str
+            and fetched_dt.time() < market_close_cutoff
+            and cur_now.time() >= market_close_cutoff
+        )
+
+    def is_today_cache_valid(
+        self, stock_id: str, now: Optional[datetime] = None
+    ) -> bool:
+        """檢查今日價格快取是否已存在且未因跨過收盤時間而過期."""
+        cur_now = (now.replace(tzinfo=None) if now and now.tzinfo else now) or self._taipei_now()
+        today_str = cur_now.strftime("%Y-%m-%d")
+        latest_date = self.db_manager.get_latest_price_date(stock_id)
+        if latest_date != today_str:
+            return False
+        return not self.is_intraday_cache_stale(stock_id, now=cur_now)
 
     def _clean_and_convert_df(self, df: pd.DataFrame) -> Optional[pd.DataFrame]:
         """清理 DataFrame、對齊欄位名稱並將成交量單位轉換為張數 (Clean df and convert volume to lots)."""
@@ -176,6 +236,7 @@ class DataFetcher:
             cleaned_df = self._clean_and_convert_df(raw_df)
             if cleaned_df is not None and not cleaned_df.empty:
                 self.db_manager.upsert_price_history(symbol, cleaned_df)
+                self.record_fetch_meta(symbol, cleaned_df)
                 logger.info("大盤指數 %s 已成功寫入資料庫 (%d 筆)", symbol, len(cleaned_df))
                 return cleaned_df
         except Exception as e:
@@ -206,22 +267,20 @@ class DataFetcher:
             logger.warning("傳入的股票清單為空")
             return {}
 
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        now_taipei = self._taipei_now()
         results: Dict[str, pd.DataFrame] = {}
         stocks_to_fetch: List[Dict[str, Any]] = []
 
-        # 1. 檢查快取：若非強制重新下載且今日已有最新資料則略過
+        # 1. 檢查快取：若非強制重新下載且今日資料有效（非盤中未收盤快取）則略過
         for stock in stocks:
             stock_id = str(stock["stock_id"])
 
-            if not force_fetch:
-                latest_date = self.db_manager.get_latest_price_date(stock_id)
-                if latest_date == today_str:
-                    logger.debug("個股 %s 今日資料已快取，自資料庫載入", stock_id)
-                    cached_df = self.db_manager.get_price_history(stock_id, days=days)
-                    if not cached_df.empty:
-                        results[stock_id] = cached_df
-                        continue
+            if not force_fetch and self.is_today_cache_valid(stock_id, now=now_taipei):
+                logger.debug("個股 %s 今日資料已快取，自資料庫載入", stock_id)
+                cached_df = self.db_manager.get_price_history(stock_id, days=days)
+                if not cached_df.empty:
+                    results[stock_id] = cached_df
+                    continue
 
             stocks_to_fetch.append(stock)
 
@@ -266,6 +325,7 @@ class DataFetcher:
                         stock_df = self._extract_stock_df_from_batch(batch_df, yf_sym)
                         if stock_df is not None and not stock_df.empty:
                             self.db_manager.upsert_price_history(s_id, stock_df)
+                            self.record_fetch_meta(s_id, stock_df)
                             results[s_id] = stock_df
                         else:
                             # 若批次提取失敗，嘗試單檔下載作為備援
@@ -273,6 +333,7 @@ class DataFetcher:
                             single_df = self.fetch_single(yf_sym, period=data_period)
                             if not single_df.empty:
                                 self.db_manager.upsert_price_history(s_id, single_df)
+                                self.record_fetch_meta(s_id, single_df)
                                 results[s_id] = single_df
                             else:
                                 logger.warning("個股 %s (%s) 無法取得價格資料", s_id, yf_sym)
@@ -292,6 +353,7 @@ class DataFetcher:
                         single_df = self.fetch_single(yf_sym, period=data_period)
                         if not single_df.empty:
                             self.db_manager.upsert_price_history(s_id, single_df)
+                            self.record_fetch_meta(s_id, single_df)
                             results[s_id] = single_df
                     except Exception as fallback_err:
                         logger.warning("備援下載個股 %s 失敗: %s", s_id, fallback_err)

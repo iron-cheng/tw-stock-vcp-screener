@@ -123,7 +123,7 @@ def analyze_stock(
     if not force_fetch:
         df = db.get_price_history(stock_id, days=520)
 
-    if df.empty or len(df) < 200 or force_fetch:
+    if df.empty or len(df) < 200 or force_fetch or fetcher.is_intraday_cache_stale(stock_id):
         logger.info("正在下載 %s (%s) 最新歷史數據...", stock_id, yf_symbol)
         # 嘗試下載 .TW
         df_downloaded = fetcher.fetch_single(yf_symbol, period="18mo")
@@ -137,6 +137,7 @@ def analyze_stock(
 
         if not df_downloaded.empty:
             db.upsert_price_history(stock_id, df_downloaded)
+            fetcher.record_fetch_meta(stock_id, df_downloaded)
             df = db.get_price_history(stock_id, days=520)
 
     if df.empty or len(df) < 252:

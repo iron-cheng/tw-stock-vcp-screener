@@ -226,3 +226,66 @@ def test_vcp_action_stages():
     assert res["is_vcp"] is False
     assert any("已大幅突破" in r for r in res["failure_reasons"])
 
+
+def test_vcp_recent_breakout_within_3_pct_with_volume():
+    """測試剛帶量突破 Pivot +2% 時應判定為 RECENT_BREAKOUT 且不因爆量遭誤殺."""
+    # 構造收斂基底 (Pivot 約 100)，最後一天爆量突破收在 102 (+2%)
+    closes = np.linspace(100, 82, 11).tolist()[:-1]   # T1: ~-18%
+    closes += np.linspace(82, 99, 11).tolist()[:-1]
+    closes += np.linspace(99, 91, 11).tolist()[:-1]   # T2: ~-8%
+    closes += np.linspace(91, 99.5, 11).tolist()[:-1]
+    closes += np.linspace(99.5, 96, 11).tolist()[:-1] # T3: ~-3.5%
+    closes += np.linspace(96, 99, 9).tolist() + [102.5]
+
+    dates = pd.date_range("2024-01-01", periods=len(closes), freq="B").strftime("%Y-%m-%d")
+    highs = [c * 1.005 for c in closes]
+    lows = [c * 0.995 for c in closes]
+    opens = closes.copy()
+    # 前面縮量，最後 3 天放大成交量突破 (導致 recent_5d_vol > vol_50d)
+    volumes = [1000] * 20 + [600] * 20 + [300] * (len(closes) - 43) + [2500, 3000, 4000]
+
+    df = pd.DataFrame({
+        "date": dates,
+        "Open": opens,
+        "High": highs,
+        "Low": lows,
+        "Close": closes,
+        "Volume": volumes,
+    })
+
+    res = detect_vcp(df, scan_mode="standard")
+    assert res["action_stage"] == "RECENT_BREAKOUT"
+    assert res["distance_to_pivot"] < 0
+    assert res["is_vcp"] is True
+
+
+def test_vcp_pivot_retest_after_pullback():
+    """測試突破 Pivot 後縮量回踩樞紐附近時應判定為 PIVOT_RETEST."""
+    # 構造收斂基底 (Pivot 約 100)，先衝高至 106，再縮量回踩收在 101
+    closes = np.linspace(100, 82, 11).tolist()[:-1]
+    closes += np.linspace(82, 99, 11).tolist()[:-1]
+    closes += np.linspace(99, 91, 11).tolist()[:-1]
+    closes += np.linspace(91, 99.5, 11).tolist()[:-1]
+    closes += np.linspace(99.5, 96, 10).tolist()[:-1]
+    closes += [98.0, 104.0, 105.5, 103.0, 101.0]
+
+    dates = pd.date_range("2024-01-01", periods=len(closes), freq="B").strftime("%Y-%m-%d")
+    highs = [c * 1.005 for c in closes]
+    highs[-3] = 106.5
+    lows = [c * 0.995 for c in closes]
+    opens = closes.copy()
+    volumes = [1000] * 20 + [600] * 20 + [250] * (len(closes) - 40)
+
+    df = pd.DataFrame({
+        "date": dates,
+        "Open": opens,
+        "High": highs,
+        "Low": lows,
+        "Close": closes,
+        "Volume": volumes,
+    })
+
+    res = detect_vcp(df, scan_mode="standard")
+    assert res["action_stage"] == "PIVOT_RETEST"
+    assert res["is_vcp"] is True
+

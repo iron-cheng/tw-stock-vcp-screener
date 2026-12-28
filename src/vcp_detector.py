@@ -378,7 +378,7 @@ def detect_vcp(
         tightness = round(((base_high - current_close) / base_high * 100.0), 2) if base_high > 0 else 0.0
         base_depth = base_depth_all
 
-    distance_to_pivot = ((pivot_price - current_close) / current_close * 100.0) if current_close > 0 else 0.0
+    distance_to_pivot = ((pivot_price - current_close) / pivot_price * 100.0) if pivot_price > 0 else 0.0
 
     # 5. 【檢驗 1：逐波振幅收斂性 (Contraction Convergence)】
     is_converging = False
@@ -433,11 +433,27 @@ def detect_vcp(
     recent_bars = min(5, len(df))
     recent_slice = df.tail(recent_bars)
     high_all_col = "High" if "High" in recent_slice.columns else "high"
+    close_all_col = "Close" if "Close" in recent_slice.columns else "close"
     vol_all_col = "Volume" if "Volume" in recent_slice.columns else "volume"
 
-    recent_broke_pivot = bool(any(recent_slice[high_all_col] >= pivot_price * 0.995))
+    recent_high_max = float(recent_slice[high_all_col].max()) if not recent_slice.empty else 0.0
+    recent_close_max = float(recent_slice[close_all_col].max()) if not recent_slice.empty else 0.0
+    today_high = float(recent_slice[high_all_col].iloc[-1]) if not recent_slice.empty else 0.0
+    recent_broke_pivot = bool(
+        pivot_price > 0
+        and (recent_close_max >= pivot_price or recent_high_max > pivot_price * 1.005)
+    )
     recent_vol_max = float(recent_slice[vol_all_col].max()) if not recent_slice.empty else 0.0
     vol_expansion = bool(recent_vol_max >= vol_50d * 1.15)
+
+    # 回踩樞紐判定：近 5 日曾實質突破樞紐，且當日已自近期高點拉回至樞紐附近（非當日突破創高）
+    is_retest_pullback = bool(
+        recent_broke_pivot
+        and recent_high_max > pivot_price * 1.005
+        and today_high < recent_high_max * 0.995
+        and current_close < recent_high_max * 0.985
+        and -3.5 <= distance_to_pivot <= 2.5
+    )
 
     # 判定型態進程階段 (vcp_action_stage)
     action_stage = "FORMING"
@@ -446,10 +462,10 @@ def detect_vcp(
     if distance_to_pivot < -8.0:
         action_stage = "EXTENDED"
         action_stage_desc = "⚠️ 漲幅過度延伸 (已脫離買點超過 +8%，嚴禁追高)"
-    elif recent_broke_pivot and abs(distance_to_pivot) <= 3.5 and num_contractions >= 2:
+    elif is_retest_pullback and num_contractions >= 2 and tightness <= eff_max_tightness:
         action_stage = "PIVOT_RETEST"
         action_stage_desc = "🔄 回踩樞紐有守 (突破後回測頸線支撐，二次買點機會)"
-    elif recent_broke_pivot and (-8.0 <= distance_to_pivot <= 0.0) and num_contractions >= 2:
+    elif (-8.0 <= distance_to_pivot < 0.0) and recent_broke_pivot and num_contractions >= 2 and tightness <= eff_max_tightness:
         action_stage = "RECENT_BREAKOUT"
         action_stage_desc = "🚀 突破發動初期 (1~3日內帶量突破樞紐，短線主升段)"
     elif (min_pivot_dist <= distance_to_pivot <= eff_max_pivot_dist) and num_contractions >= 2 and tightness <= eff_max_tightness:

@@ -53,6 +53,16 @@ class VCPScreener:
         }
         return df.rename(columns=col_map)
 
+    def _load_benchmark_df(self, symbol: str, force_fetch: bool = False) -> pd.DataFrame:
+        """載入並於必要時更新大盤基準歷史資料."""
+        if force_fetch or not self.fetcher.is_today_cache_valid(symbol):
+            logger.info("下載/更新大盤基準 (%s) 資料以供 Beta 與相對強度計算...", symbol)
+            self.fetcher.fetch_benchmark(symbol)
+        df = self.db.get_price_history(symbol, days=350)
+        if not df.empty:
+            return self._prepare_df_for_analysis(df)
+        return df
+
     def run(
         self,
         skip_vcp: bool = False,
@@ -110,23 +120,13 @@ class VCPScreener:
         logger.info("Step 3: 正在下載/更新歷史股價資料 (force_fetch=%s)...", force_fetch)
         self.fetcher.fetch_all(stocks, days=350, force_fetch=force_fetch)
 
-        # 載入上市大盤基準 (TAIEX ^TWII)
-        benchmark_listed_symbol = self.settings.BENCHMARK_LISTED
-        benchmark_listed_df = self.db.get_price_history(benchmark_listed_symbol, days=350)
-        if benchmark_listed_df.empty:
-            logger.info("下載上市大盤基準 (%s) 資料以供 Beta 計算...", benchmark_listed_symbol)
-            benchmark_listed_df = self.fetcher.fetch_benchmark(benchmark_listed_symbol)
-        if not benchmark_listed_df.empty:
-            benchmark_listed_df = self._prepare_df_for_analysis(benchmark_listed_df)
-
-        # 載入上櫃大盤基準 (TPEx 006201.TWO)
-        benchmark_otc_symbol = self.settings.BENCHMARK_OTC
-        benchmark_otc_df = self.db.get_price_history(benchmark_otc_symbol, days=350)
-        if benchmark_otc_df.empty:
-            logger.info("下載上櫃大盤基準 (%s) 資料以供 Beta 計算...", benchmark_otc_symbol)
-            benchmark_otc_df = self.fetcher.fetch_benchmark(benchmark_otc_symbol)
-        if not benchmark_otc_df.empty:
-            benchmark_otc_df = self._prepare_df_for_analysis(benchmark_otc_df)
+        # 載入上市大盤基準 (TAIEX ^TWII) 與上櫃大盤基準 (TPEx 006201.TWO)
+        benchmark_listed_df = self._load_benchmark_df(
+            self.settings.BENCHMARK_LISTED, force_fetch=force_fetch
+        )
+        benchmark_otc_df = self._load_benchmark_df(
+            self.settings.BENCHMARK_OTC, force_fetch=force_fetch
+        )
 
         # Step 3b: 同步並載入處置與注意股票清單 (Disposition & Attention Stocks)
         logger.info("Step 3b: 檢查並同步台股處置與注意股票名單 (TWSE + TPEx)...")
